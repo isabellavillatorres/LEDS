@@ -30,7 +30,7 @@ Antes do primeiro uso, abra o SQL Editor do Supabase e execute `esquema.sql`. O 
 
 ## Perfis e permissões
 
-- No cadastro, escolha aluno ou gestor. O aluno informa nome, curso e carga horária; o sistema cria e vincula seu próprio perfil.
+- No cadastro, informe apenas tipo de conta, e-mail e senha. O aluno pode preencher nome, curso e carga horária depois, no próprio perfil.
 - O aluno consulta e atualiza apenas seus dados e vê os projetos em que foi alocado pelo gestor.
 - O gestor consulta todos os alunos e pode fazer alocações.
 - Uma conta que solicita acesso de gestor fica pendente e não pode consultar dados até ser aprovada. Para ativar a primeira conta de gestor (ou converter uma conta existente que você controla), execute no SQL Editor do Supabase, substituindo pelo e-mail da pessoa autorizada:

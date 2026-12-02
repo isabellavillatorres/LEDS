@@ -209,6 +209,11 @@ h1 {
   gap: 14px;
   align-items: center;
 }
+.profile-fields {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+}
 .av {
   width: 52px;
   height: 52px;
@@ -619,6 +624,9 @@ input[type="range"] {
   .pg {
     grid-template-columns: 1fr 1fr;
     grid-template-areas: "who av" "sec sec" "sk sk" "cat cat" "save save";
+  }
+  .profile-fields {
+    grid-template-columns: 1fr 1fr;
   }
   .a-who {
     padding: 8px;

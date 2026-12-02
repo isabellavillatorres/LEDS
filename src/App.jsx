@@ -79,9 +79,6 @@ function App() {
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
   const [selectedRole, setSelectedRole] = useState("aluno");
-  const [authName, setAuthName] = useState("");
-  const [authCourse, setAuthCourse] = useState("");
-  const [authHours, setAuthHours] = useState(12);
   const [roleCheckRequired, setRoleCheckRequired] = useState(false);
   const [authMessage, setAuthMessage] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
@@ -94,6 +91,8 @@ function App() {
   const [sqlLog, setSqlLog] = useState([]);
   const [toast, setToast] = useState("");
   const [isSaving, setIsSaving] = useState(false);
+  const [profileNameDraft, setProfileNameDraft] = useState("");
+  const [profileCourseDraft, setProfileCourseDraft] = useState("");
   const [capacityDraft, setCapacityDraft] = useState(12);
   const toastTimer = useRef(null);
   const capacityRequest = useRef(false);
@@ -140,8 +139,11 @@ function App() {
   }, [session?.user?.id]);
 
   useEffect(() => {
-    if (data?.me) setCapacityDraft(data.me.carga_horaria_semanal);
-  }, [data?.me?.carga_horaria_semanal]);
+    if (!data?.me) return;
+    setProfileNameDraft(data.me.nome);
+    setProfileCourseDraft(data.me.curso || "");
+    setCapacityDraft(data.me.carga_horaria_semanal);
+  }, [data?.me?.id]);
 
   useEffect(() => {
     try {
@@ -233,10 +235,20 @@ function App() {
   }
 
   function saveProfile() {
+    const nome = profileNameDraft.trim();
+    if (!nome) {
+      showToast("Informe seu nome antes de salvar o perfil.");
+      return false;
+    }
+
     return runMutation(
-      "UPDATE public.aluno SET data_atualizacao_perfil",
+      "UPDATE public.aluno SET nome, curso, data_atualizacao_perfil",
       () => supabase.from("aluno")
-        .update({ data_atualizacao_perfil: today() })
+        .update({
+          nome,
+          curso: profileCourseDraft.trim() || null,
+          data_atualizacao_perfil: today(),
+        })
         .eq("id", data.me.id)
         .select()
         .single(),
@@ -384,9 +396,6 @@ function App() {
           options: {
             data: {
               tipo_usuario: selectedRole,
-              nome: authName.trim(),
-              curso: authCourse.trim(),
-              carga_horaria_semanal: authHours,
             },
           },
         });
@@ -469,7 +478,7 @@ function App() {
             <h1>{authMode === "signup" ? "Criar conta" : "Entrar no LEDS"}</h1>
             <p className="sub">
               {authMode === "signup"
-                ? "Escolha o tipo de conta. O acesso será aplicado de forma segura pelo sistema."
+                ? "Escolha o tipo de conta; você pode completar seu perfil depois."
                 : "Informe seu tipo de conta; as permissões cadastradas serão verificadas após o login."}
             </p>
             <label className="auth-field">
@@ -479,40 +488,6 @@ function App() {
                 <option value="gestor">Gestor</option>
               </select>
             </label>
-            {authMode === "signup" && selectedRole === "aluno" && (
-              <>
-                <label className="auth-field">
-                  <span>Nome</span>
-                  <input
-                    autoComplete="name"
-                    maxLength="120"
-                    value={authName}
-                    onChange={(event) => setAuthName(event.target.value)}
-                    required
-                  />
-                </label>
-                <label className="auth-field">
-                  <span>Curso</span>
-                  <input
-                    maxLength="100"
-                    value={authCourse}
-                    onChange={(event) => setAuthCourse(event.target.value)}
-                    required
-                  />
-                </label>
-                <label className="auth-field">
-                  <span>Carga horária semanal</span>
-                  <input
-                    type="number"
-                    min="1"
-                    max="40"
-                    value={authHours}
-                    onChange={(event) => setAuthHours(Number(event.target.value))}
-                    required
-                  />
-                </label>
-              </>
-            )}
             {authMode === "signup" && selectedRole === "gestor" && (
               <p className="auth-note">
                 Contas de gestor começam pendentes e só terão acesso após aprovação de um gestor autorizado.
@@ -616,12 +591,37 @@ function App() {
     return (
       <div className="pg">
         <div className="a-who">
-          <div className="who">
-            <div className="av">{initials(data.me.nome)}</div>
-            <div>
-              <b>{data.me.nome}</b>
-              <div className="sub">{data.me.curso} · LEDS / IFES</div>
-              <div className="sub">{data.me.email}</div>
+          <div className="card">
+            <div className="who">
+              <div className="av">{initials(profileNameDraft || data.me.nome)}</div>
+              <div>
+                <b>{profileNameDraft || data.me.nome}</b>
+                <div className="sub">{profileCourseDraft || "Curso não informado"} · LEDS / IFES</div>
+                <div className="sub">{data.me.email}</div>
+              </div>
+            </div>
+            <div className="profile-fields">
+              <label className="auth-field">
+                <span>Nome</span>
+                <input
+                  autoComplete="name"
+                  maxLength="120"
+                  value={profileNameDraft}
+                  onChange={(event) => setProfileNameDraft(event.target.value)}
+                  required
+                  disabled={isSaving}
+                />
+              </label>
+              <label className="auth-field">
+                <span>Curso</span>
+                <input
+                  maxLength="100"
+                  value={profileCourseDraft}
+                  onChange={(event) => setProfileCourseDraft(event.target.value)}
+                  disabled={isSaving}
+                  placeholder="Opcional"
+                />
+              </label>
             </div>
           </div>
         </div>
