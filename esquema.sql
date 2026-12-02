@@ -518,3 +518,5 @@ CREATE POLICY "alocacao select own or manager"
 CREATE POLICY "alocacao manage manager"
   ON public.alocacao FOR ALL TO authenticated
   USING (public.is_gestor()) WITH CHECK (public.is_gestor());
+
+NOTIFY pgrst, 'reload schema';
