@@ -1,11 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
-import initSqlJs from "sql.js";
-import sqlWasmUrl from "sql.js/dist/sql-wasm.wasm?url";
+import React, { useEffect, useRef, useState } from "react";
 import {
-  createDatabase,
-  DATABASE_KEY,
-  encodeDatabase,
-  query,
+  loadAppData,
+  supabase,
+  supabaseConfigured,
   UI_KEY,
 } from "./database.js";
 
@@ -54,62 +51,18 @@ function initials(name) {
     .toUpperCase();
 }
 
-function getData(database) {
-  const me = query(database, "SELECT * FROM aluno WHERE id = 1")[0];
-  const mine = query(
-    database,
-    `SELECT h.id, h.nome, h.categoria, ah.nivel
-     FROM aluno_habilidade ah
-     JOIN habilidade h ON h.id = ah.habilidade_id
-     WHERE ah.aluno_id = 1 ORDER BY h.id`,
-  );
-  const occupancy = query(database, "SELECT * FROM vw_ocupacao_aluno");
-  const skills = query(
-    database,
-    `SELECT ah.aluno_id id, h.nome n, ah.nivel l
-     FROM aluno_habilidade ah
-     JOIN habilidade h ON h.id = ah.habilidade_id
-     ORDER BY ah.aluno_id, h.id`,
-  );
-  const allocations = query(
-    database,
-    "SELECT * FROM alocacao WHERE projeto_id = 1 AND ativa = 1",
-  );
-  const requirements = query(
-    database,
-    `SELECT r.quantidade_vagas v, r.horas_semanais h, h.nome hn, n.nome nn
-     FROM projeto_requisito r
-     JOIN habilidade h ON h.id = r.habilidade_id
-     JOIN nivel_proficiencia n ON n.nivel = r.nivel_minimo
-     WHERE r.projeto_id = 1 ORDER BY r.id`,
-  );
-  const candidates = query(
-    database,
-    `SELECT a.id, a.nome, a.curso, a.data_atualizacao_perfil dt,
-       o.carga_horaria_semanal carga, o.horas_alocadas ha,
-       o.horas_livres hl, o.taxa_ocupacao_pct taxa
-     FROM aluno a
-     JOIN vw_ocupacao_aluno o ON o.aluno_id = a.id`,
-  ).map((candidate) => ({
-    ...candidate,
-    sk: skills.filter((skill) => skill.id === candidate.id),
-  }));
-
-  return { me, mine, occupancy, allocations, requirements, candidates };
-}
-
 function strictSql(filters) {
   const conditions = [];
   if (filters.lvl) conditions.push(`ah.nivel >= ${filters.lvl}`);
   if (filters.h) conditions.push(`o.horas_livres >= ${filters.h}`);
 
   return `SELECT a.nome, ah.nivel, o.horas_livres
-FROM aluno a
-JOIN aluno_habilidade ah ON ah.aluno_id = a.id
-JOIN habilidade h ON h.id = ah.habilidade_id${
+FROM public.aluno a
+JOIN public.aluno_habilidade ah ON ah.aluno_id = a.id
+JOIN public.habilidade h ON h.id = ah.habilidade_id${
     filters.tech ? ` AND h.nome = '${filters.tech.replace(/'/g, "''")}'` : ""
   }
-JOIN vw_ocupacao_aluno o ON o.aluno_id = a.id${
+JOIN public.vw_ocupacao_aluno o ON o.aluno_id = a.id${
     conditions.length ? `\nWHERE ${conditions.join("\n AND ")}` : ""
   }
 ORDER BY o.taxa_ocupacao_pct ASC,
@@ -119,8 +72,15 @@ a.data_atualizacao_perfil DESC`;
 
 function App() {
   const [savedUi] = useState(readSavedUi);
-  const [database, setDatabase] = useState(null);
+  const [session, setSession] = useState(null);
+  const [data, setData] = useState(null);
+  const [isLoading, setIsLoading] = useState(true);
   const [initializationError, setInitializationError] = useState("");
+  const [authMode, setAuthMode] = useState("login");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authMessage, setAuthMessage] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
   const [screen, setScreen] = useState(savedUi.screen || "p");
   const [filters, setFilters] = useState(savedUi.filters || DEFAULT_FILTERS);
   const [showOccupancy, setShowOccupancy] = useState(savedUi.occupancy || false);
@@ -130,56 +90,57 @@ function App() {
   const [selectedHours, setSelectedHours] = useState({});
   const [sqlLog, setSqlLog] = useState([]);
   const [toast, setToast] = useState("");
-  const [revision, setRevision] = useState(0);
+  const [isSaving, setIsSaving] = useState(false);
   const [capacityDraft, setCapacityDraft] = useState(12);
-  const databaseRef = useRef(null);
-  const sqlModuleRef = useRef(null);
   const toastTimer = useRef(null);
-
-  const data = useMemo(
-    () => database ? getData(database) : null,
-    [database, revision],
-  );
+  const capacityRequest = useRef(false);
 
   useEffect(() => {
-    let cancelled = false;
-
-    async function initialize() {
-      try {
-        const SQL = await initSqlJs({ locateFile: () => sqlWasmUrl });
-        const savedDatabase = localStorage.getItem(DATABASE_KEY);
-        const nextDatabase = createDatabase(SQL, savedDatabase);
-        if (!savedDatabase) {
-          localStorage.setItem(DATABASE_KEY, encodeDatabase(nextDatabase));
-        }
-        if (cancelled) {
-          nextDatabase.close();
-          return;
-        }
-        sqlModuleRef.current = SQL;
-        databaseRef.current = nextDatabase;
-        setDatabase(nextDatabase);
-      } catch (error) {
-        if (!cancelled) {
-          console.error("Não foi possível iniciar o banco SQLite.", error);
-          setInitializationError(error.message || String(error));
-        }
-      }
+    if (!supabaseConfigured || !supabase) {
+      setIsLoading(false);
+      return undefined;
     }
 
-    initialize();
+    let active = true;
+    const { data: authData } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      if (active) {
+        setSession(nextSession);
+        setAuthMessage("");
+      }
+    });
+
+    supabase.auth.getSession().then(({ data: sessionData, error }) => {
+      if (error) throw error;
+      if (active) setSession(sessionData.session);
+    }).catch((error) => {
+      if (!active) return;
+      console.error("Não foi possível verificar a sessão do Supabase.", error);
+      setInitializationError(error.message || String(error));
+      setIsLoading(false);
+    });
+
     return () => {
-      cancelled = true;
+      active = false;
+      authData.subscription.unsubscribe();
       clearTimeout(toastTimer.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (!session) {
+      setData(null);
+      setInitializationError("");
+      setIsLoading(false);
+      return;
+    }
+    refreshData();
+  }, [session?.user?.id]);
 
   useEffect(() => {
     if (data?.me) setCapacityDraft(data.me.carga_horaria_semanal);
   }, [data?.me?.carga_horaria_semanal]);
 
   useEffect(() => {
-    if (!database) return;
     try {
       localStorage.setItem(
         UI_KEY,
@@ -189,7 +150,22 @@ function App() {
       console.error("Não foi possível salvar as preferências.", error);
       showToast("Não foi possível salvar as preferências neste navegador.");
     }
-  }, [database, filters, screen, showOccupancy]);
+  }, [filters, screen, showOccupancy]);
+
+  async function refreshData() {
+    setIsLoading(true);
+    setInitializationError("");
+    try {
+      setData(await loadAppData());
+      return true;
+    } catch (error) {
+      console.error("Não foi possível carregar os dados do Supabase.", error);
+      setInitializationError(error.message || String(error));
+      return false;
+    } finally {
+      setIsLoading(false);
+    }
+  }
 
   function showToast(message) {
     setToast(message);
@@ -197,39 +173,30 @@ function App() {
     toastTimer.current = setTimeout(() => setToast(""), 1800);
   }
 
-  function execute(sql, parameters = []) {
-    try {
-      const currentDatabase = databaseRef.current;
-      currentDatabase.run(sql, parameters);
-      let parameterIndex = 0;
-      const escapedSql = sql
-        .replace(/\s+/g, " ")
-        .trim()
-        .replace(/\?/g, () => {
-          const value = parameters[parameterIndex++];
-          return typeof value === "string" ? `'${value.replace(/'/g, "''")}'` : value;
-        });
-      setSqlLog((current) => [...current.slice(-7), `${escapedSql};`]);
-      setRevision((current) => current + 1);
-    } catch (error) {
-      console.error("Não foi possível executar a alteração no SQLite.", error);
-      showToast(`Não foi possível aplicar a alteração: ${error.message}`);
+  async function runMutation(operation, request, successMessage) {
+    if (!supabase) {
+      showToast("O Supabase não está configurado.");
       return false;
     }
-
+    setIsSaving(true);
     try {
-      localStorage.setItem(DATABASE_KEY, encodeDatabase(databaseRef.current));
+      const { error } = await request();
+      if (error) throw error;
+      setSqlLog((current) => [...current.slice(-7), operation]);
+      if (!await refreshData()) return false;
+      showToast(successMessage);
+      return true;
     } catch (error) {
-      console.error("Não foi possível persistir o banco SQLite.", error);
-      showToast("Alteração aplicada, mas não foi possível salvá-la neste navegador.");
+      console.error("Não foi possível salvar no Supabase.", error);
+      showToast(`Não foi possível salvar: ${error.message}`);
       return false;
+    } finally {
+      setIsSaving(false);
     }
-    return true;
   }
 
   function levelName(level) {
-    const levels = query(databaseRef.current, "SELECT * FROM nivel_proficiencia ORDER BY nivel");
-    return levels[level - 1].nome;
+    return data.levels.find((entry) => entry.nivel === level)?.nome || "Nível";
   }
 
   function levelLabel(level) {
@@ -238,24 +205,40 @@ function App() {
   }
 
   function addSkill(id) {
-    if (execute(
-      "INSERT INTO aluno_habilidade (aluno_id, habilidade_id, nivel) VALUES (1, ?, 1)",
-      [id],
-    )) showToast("Habilidade adicionada (nível 1)");
+    return runMutation(
+      "INSERT INTO public.aluno_habilidade (aluno_id, habilidade_id, nivel)",
+      () => supabase.from("aluno_habilidade").insert({
+        aluno_id: data.me.id,
+        habilidade_id: id,
+        nivel: 1,
+      }).select().single(),
+      "Habilidade adicionada (nível 1)",
+    );
   }
 
   function removeSkill(id) {
-    if (execute(
-      "DELETE FROM aluno_habilidade WHERE aluno_id = 1 AND habilidade_id = ?",
-      [id],
-    )) showToast("Habilidade removida");
+    return runMutation(
+      "DELETE FROM public.aluno_habilidade",
+      () => supabase.from("aluno_habilidade")
+        .delete()
+        .eq("aluno_id", data.me.id)
+        .eq("habilidade_id", id)
+        .select()
+        .single(),
+      "Habilidade removida",
+    );
   }
 
   function saveProfile() {
-    if (execute(
-      "UPDATE aluno SET data_atualizacao_perfil = ? WHERE id = 1",
-      [today()],
-    )) showToast("Perfil salvo");
+    return runMutation(
+      "UPDATE public.aluno SET data_atualizacao_perfil",
+      () => supabase.from("aluno")
+        .update({ data_atualizacao_perfil: today() })
+        .eq("id", data.me.id)
+        .select()
+        .single(),
+      "Perfil salvo",
+    );
   }
 
   function changeFilter(key, value) {
@@ -265,23 +248,39 @@ function App() {
   }
 
   function setFilterLevel(skillId, level) {
-    execute(
-      "UPDATE aluno_habilidade SET nivel = ? WHERE aluno_id = 1 AND habilidade_id = ?",
-      [level, skillId],
+    return runMutation(
+      "UPDATE public.aluno_habilidade SET nivel",
+      () => supabase.from("aluno_habilidade")
+        .update({ nivel: level })
+        .eq("aluno_id", data.me.id)
+        .eq("habilidade_id", skillId)
+        .select()
+        .single(),
+      "Nível atualizado",
     );
   }
 
   function changeCapacity() {
+    if (capacityRequest.current) return;
     if (capacityDraft === data.me.carga_horaria_semanal) return;
-    if (capacityDraft < data.occupancy.find((entry) => entry.aluno_id === 1).horas_alocadas) {
+    if (capacityDraft < data.occupancy.find((entry) => entry.aluno_id === data.me.id).horas_alocadas) {
       showToast("A carga horária não pode ser menor que as horas já alocadas.");
       setCapacityDraft(data.me.carga_horaria_semanal);
       return;
     }
-    execute(
-      "UPDATE aluno SET carga_horaria_semanal = ? WHERE id = 1",
-      [capacityDraft],
+    const request = runMutation(
+      "UPDATE public.aluno SET carga_horaria_semanal",
+      () => supabase.from("aluno")
+        .update({ carga_horaria_semanal: capacityDraft })
+        .eq("id", data.me.id)
+        .select()
+        .single(),
+      "Carga horária atualizada",
     );
+    capacityRequest.current = true;
+    return request.finally(() => {
+      capacityRequest.current = false;
+    });
   }
 
   function candidateMatch(candidate) {
@@ -334,69 +333,178 @@ function App() {
     setSelectedHours((current) => ({ ...current, [id]: nextHours }));
   }
 
-  function confirmAllocation(id) {
+  async function confirmAllocation(id) {
     const candidate = data.candidates.find((entry) => entry.id === id);
     const hours = hoursFor(candidate);
-    const nextId = query(
-      databaseRef.current,
-      "SELECT COALESCE(MAX(id), 0) + 1 AS n FROM alocacao",
-    )[0].n;
-    if (execute(
-      `INSERT INTO alocacao
-       (id, aluno_id, projeto_id, horas_semanais, data_inicio, data_fim, ativa)
-       VALUES (?, ?, 1, ?, ?, NULL, 1)`,
-      [nextId, id, hours, today()],
-    )) {
+    const saved = await runMutation(
+      "INSERT INTO public.alocacao",
+      () => supabase.from("alocacao").insert({
+        aluno_id: id,
+        projeto_id: 1,
+        horas_semanais: hours,
+        data_inicio: today(),
+        ativa: true,
+      }).select().single(),
+      `${candidate.nome.split(" ")[0]} alocado(a): ${hours} h`,
+    );
+    if (saved) {
       setConfirmId(null);
-      showToast(`${candidate.nome.split(" ")[0]} alocado(a): ${hours} h`);
     }
   }
 
   function endAllocation(id) {
-    if (execute(
-      `UPDATE alocacao SET ativa = 0, data_fim = ?
-       WHERE aluno_id = ? AND projeto_id = 1 AND ativa = 1`,
-      [today(), id],
-    )) showToast("Alocação encerrada");
+    return runMutation(
+      "UPDATE public.alocacao SET ativa = false, data_fim",
+      () => supabase.from("alocacao")
+        .update({ ativa: false, data_fim: today() })
+        .eq("aluno_id", id)
+        .eq("projeto_id", 1)
+        .eq("ativa", true)
+        .select()
+        .single(),
+      "Alocação encerrada",
+    );
   }
 
-  function resetDatabase() {
+  async function authenticate(event) {
+    event.preventDefault();
+    if (!supabase) return;
+    setAuthBusy(true);
+    setAuthMessage("");
     try {
-      localStorage.removeItem(DATABASE_KEY);
-      localStorage.removeItem(UI_KEY);
-      window.location.reload();
+      const email = authEmail.trim();
+      if (authMode === "signup") {
+        const { data: result, error } = await supabase.auth.signUp({
+          email,
+          password: authPassword,
+        });
+        if (error) throw error;
+        if (!result.session) {
+          setAuthMessage("Conta criada. Confirme seu e-mail e depois entre.");
+        }
+      } else {
+        const { error } = await supabase.auth.signInWithPassword({
+          email,
+          password: authPassword,
+        });
+        if (error) throw error;
+      }
     } catch (error) {
-      console.error("Não foi possível limpar os dados salvos.", error);
-      showToast("Não foi possível limpar os dados salvos neste navegador.");
+      console.error("A autenticação no Supabase falhou.", error);
+      setAuthMessage(error.message || "Não foi possível autenticar.");
+    } finally {
+      setAuthBusy(false);
     }
+  }
+
+  async function signOut() {
+    try {
+      const { error } = await supabase.auth.signOut();
+      if (error) throw error;
+    } catch (error) {
+      console.error("Não foi possível encerrar a sessão.", error);
+      showToast(`Não foi possível sair: ${error.message}`);
+    }
+  }
+
+  if (!supabaseConfigured) {
+    return (
+      <main className="wrap">
+        <div className="card">
+          <b>Configure o Supabase</b>
+          <div className="sub" style={{ marginTop: 6 }}>
+            Defina VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY no .env local e nas variáveis do projeto Vercel.
+          </div>
+        </div>
+      </main>
+    );
   }
 
   if (initializationError) {
     return (
       <main className="wrap">
         <div className="card">
-          <b>Não foi possível iniciar o SQLite (sql.js).</b>
+          <b>Não foi possível conectar ao Supabase.</b>
           <div className="sub" style={{ marginTop: 6 }}>{initializationError}</div>
-          <button className="rst" onClick={resetDatabase} type="button">
-            Limpar dados salvos e recarregar
-          </button>
+          {session ? (
+            <button className="btn" onClick={refreshData} type="button">
+              Tentar novamente
+            </button>
+          ) : (
+            <button className="btn" onClick={() => window.location.reload()} type="button">
+              Recarregar
+            </button>
+          )}
+          {session && (
+            <button className="btn" onClick={signOut} type="button">
+              Sair
+            </button>
+          )}
         </div>
       </main>
     );
   }
 
-  if (!data) {
+  if (!session) {
+    return (
+      <>
+        <main className="wrap">
+          <form className="card auth-card" onSubmit={authenticate}>
+            <h1>{authMode === "signup" ? "Criar conta" : "Entrar no LEDS"}</h1>
+            <p className="sub">Acesse com sua conta Supabase para consultar e atualizar os dados.</p>
+            <label className="auth-field">
+              <span>E-mail</span>
+              <input
+                type="email"
+                autoComplete="email"
+                value={authEmail}
+                onChange={(event) => setAuthEmail(event.target.value)}
+                required
+              />
+            </label>
+            <label className="auth-field">
+              <span>Senha</span>
+              <input
+                type="password"
+                autoComplete={authMode === "signup" ? "new-password" : "current-password"}
+                minLength="6"
+                value={authPassword}
+                onChange={(event) => setAuthPassword(event.target.value)}
+                required
+              />
+            </label>
+            {authMessage && <p className="auth-message" role="status">{authMessage}</p>}
+            <button className="btn" disabled={authBusy} type="submit">
+              {authBusy ? "Aguarde…" : authMode === "signup" ? "Criar conta" : "Entrar"}
+            </button>
+            <button
+              className="auth-switch"
+              onClick={() => {
+                setAuthMode(authMode === "signup" ? "login" : "signup");
+                setAuthMessage("");
+              }}
+              type="button"
+            >
+              {authMode === "signup" ? "Já tem conta? Entrar" : "Criar uma conta"}
+            </button>
+          </form>
+        </main>
+      </>
+    );
+  }
+
+  if (isLoading || !data) {
     return (
       <main className="wrap">
-        <div className="card sub">Carregando banco de dados SQLite…</div>
+        <div className="card sub">Carregando dados do Supabase…</div>
       </main>
     );
   }
 
-  const levels = query(databaseRef.current, "SELECT * FROM nivel_proficiencia ORDER BY nivel");
-  const skills = query(databaseRef.current, "SELECT * FROM habilidade ORDER BY id");
+  const levels = data.levels;
+  const skills = data.skills;
   const availableSkills = skills.filter((skill) => !data.mine.some((item) => item.id === skill.id));
-  const currentOccupancy = data.occupancy.find((entry) => entry.aluno_id === 1);
+  const currentOccupancy = data.occupancy.find((entry) => entry.aluno_id === data.me.id);
 
   function renderProfile() {
     return (
@@ -457,6 +565,7 @@ function App() {
                 <button
                   className="rmb"
                   aria-label={`Remover ${skill.nome}`}
+                  disabled={isSaving}
                   onClick={() => removeSkill(skill.id)}
                   type="button"
                 >
@@ -469,6 +578,7 @@ function App() {
                     className={skill.nivel === level ? "on" : skill.nivel > level ? "f" : ""}
                     aria-pressed={skill.nivel === level}
                     title={`${levels[level - 1].nome}: ${levels[level - 1].descricao}`}
+                    disabled={isSaving}
                     onClick={() => setFilterLevel(skill.id, level)}
                     type="button"
                     key={level}
@@ -500,6 +610,7 @@ function App() {
                   <button
                     className="chip"
                     title={skill.categoria}
+                    disabled={isSaving}
                     onClick={() => addSkill(skill.id)}
                     type="button"
                     key={skill.id}
@@ -512,7 +623,9 @@ function App() {
           </div>
         </div>
         <div className="a-save">
-          <button className="btn" onClick={saveProfile} type="button">Salvar perfil</button>
+          <button className="btn" disabled={isSaving} onClick={saveProfile} type="button">
+            Salvar perfil
+          </button>
         </div>
       </div>
     );
@@ -687,6 +800,7 @@ function App() {
                 <div className="alrow">
                   <button
                     className="btn p ok"
+                    disabled={isSaving}
                     onClick={() => endAllocation(candidate.id)}
                     type="button"
                   >
@@ -697,7 +811,12 @@ function App() {
                 <div className="conf">
                   <div className="sub">Alocar {firstName} por {hours} h no projeto X?</div>
                   <div className="alrow">
-                    <button className="btn p" onClick={() => confirmAllocation(candidate.id)} type="button">
+                    <button
+                      className="btn p"
+                      disabled={isSaving}
+                      onClick={() => confirmAllocation(candidate.id)}
+                      type="button"
+                    >
                       Confirmar
                     </button>
                     <button className="btn" onClick={() => setConfirmId(null)} type="button">
@@ -726,7 +845,7 @@ function App() {
                   </div>
                   <button
                     className="btn p"
-                    disabled={candidate.hl <= 0}
+                    disabled={candidate.hl <= 0 || isSaving}
                     onClick={() => setConfirmId(candidate.id)}
                     type="button"
                   >
@@ -742,7 +861,17 @@ function App() {
   }
 
   function renderSearch() {
-    const strictResults = query(databaseRef.current, strictSql(filters));
+    const strictResults = data.candidates.flatMap((candidate) =>
+      candidate.sk
+        .filter((skill) => (!filters.tech || skill.n === filters.tech)
+          && (!filters.lvl || skill.l >= filters.lvl)
+          && (!filters.h || candidate.hl >= filters.h))
+        .map((skill) => ({
+          nome: candidate.nome,
+          nivel: skill.l,
+          horas_livres: candidate.hl,
+        })),
+    );
     const filled = data.allocations.length;
     const total = data.requirements.reduce((sum, requirement) => sum + requirement.v, 0);
     const placeholder = `Quem sabe ${filters.tech || "tecnologias"}${
@@ -780,7 +909,7 @@ function App() {
             ).join("; ")}.
           </div>
           <details className="sql" style={{ marginTop: 10 }}>
-            <summary>Ver consulta SQL ({strictResults.length} linha{strictResults.length === 1 ? "" : "s"})</summary>
+            <summary>Ver SQL de referência ({strictResults.length} resultado{strictResults.length === 1 ? "" : "s"})</summary>
             <pre>{strictSql(filters)};</pre>
           </details>
         </div>
@@ -830,27 +959,6 @@ function App() {
     );
   }
 
-  function restoreInitialData() {
-    try {
-      const SQL = sqlModuleRef.current;
-      const freshDatabase = createDatabase(SQL);
-      databaseRef.current.close();
-      databaseRef.current = freshDatabase;
-      localStorage.setItem(DATABASE_KEY, encodeDatabase(freshDatabase));
-      setDatabase(freshDatabase);
-      setFilters(DEFAULT_FILTERS);
-      setSearch("");
-      setOpenFilter(null);
-      setConfirmId(null);
-      setSelectedHours({});
-      setSqlLog([]);
-      showToast("Dados iniciais restaurados");
-    } catch (error) {
-      console.error("Não foi possível restaurar os dados iniciais.", error);
-      showToast(`Não foi possível restaurar os dados: ${error.message}`);
-    }
-  }
-
   return (
     <>
       <nav className="nav" aria-label="Navegação principal">
@@ -881,17 +989,15 @@ function App() {
         >
           Busca do gestor
         </button>
-        <span className="usr">Heitor Santos</span>
+        <span className="usr">{session.user.email}</span>
+        <button className="nav-logout" onClick={signOut} type="button">Sair</button>
       </nav>
       <main className="wrap">
         {screen === "p" ? renderProfile() : renderSearch()}
         <details className="sql" style={{ marginTop: 16 }}>
-          <summary>Registro SQL executado ({sqlLog.length})</summary>
+          <summary>Operações enviadas ao Supabase ({sqlLog.length})</summary>
           <pre>{sqlLog.length ? sqlLog.join("\n") : "-- nenhuma alteração ainda"}</pre>
         </details>
-        <button className="rst" onClick={restoreInitialData} type="button">
-          Restaurar dados iniciais do SQL
-        </button>
       </main>
       <div id="toast" className={toast ? "on" : ""} role="status">{toast}</div>
     </>

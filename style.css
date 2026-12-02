@@ -49,6 +49,41 @@ input:focus-visible {
   margin: 0 auto;
   padding: 18px 16px;
 }
+.auth-card {
+  max-width: 480px;
+  margin: 10vh auto 0;
+  display: grid;
+  gap: 12px;
+}
+.auth-card h1,
+.auth-card p {
+  margin: 0;
+}
+.auth-field {
+  display: grid;
+  gap: 6px;
+  font-size: 14px;
+}
+.auth-field input {
+  width: 100%;
+  min-height: 48px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+  padding: 12px;
+  color: var(--txt);
+  font: inherit;
+}
+.auth-message {
+  margin: 0;
+  color: var(--warn);
+  font-size: 14px;
+}
+.auth-switch {
+  color: var(--acc);
+  text-align: center;
+  min-height: 44px;
+}
 .nav {
   position: fixed;
   left: 0;
@@ -73,6 +108,13 @@ input:focus-visible {
   color: var(--acc);
   font-weight: 700;
   background: #1f2f2a;
+}
+.nav button.nav-logout {
+  color: var(--acc);
+}
+.btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
 }
 .brand,
 .usr {
