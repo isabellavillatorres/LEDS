@@ -21,7 +21,7 @@ npm run dev
 
 ## Variáveis de ambiente
 
-O app atual não precisa de `.env`: o SQLite funciona no navegador e não há conexão com API externa. O arquivo `.env.example` contém apenas uma referência futura; `VITE_*` é público no navegador e não deve conter segredos.
+O app atual ainda não se conecta ao Supabase: os dados ficam no SQLite do navegador. `.env.example` contém placeholders para uma integração futura e não configura o app por si só. Variáveis `VITE_*` ficam visíveis no navegador; nunca use uma chave `service_role` ou outro segredo nelas.
 
 Para criar e testar o bundle de produção:
 
