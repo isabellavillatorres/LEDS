@@ -24,7 +24,6 @@ function readSavedUi() {
             h: HOURS_OPTIONS.includes(hours) ? hours : null,
           }
         : DEFAULT_FILTERS,
-      screen: saved.scr === "b" ? "b" : "p",
       occupancy: Boolean(saved.oc),
     };
   } catch {
@@ -79,9 +78,13 @@ function App() {
   const [authMode, setAuthMode] = useState("login");
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
+  const [selectedRole, setSelectedRole] = useState("aluno");
+  const [authName, setAuthName] = useState("");
+  const [authCourse, setAuthCourse] = useState("");
+  const [authHours, setAuthHours] = useState(12);
+  const [roleCheckRequired, setRoleCheckRequired] = useState(false);
   const [authMessage, setAuthMessage] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
-  const [screen, setScreen] = useState(savedUi.screen || "p");
   const [filters, setFilters] = useState(savedUi.filters || DEFAULT_FILTERS);
   const [showOccupancy, setShowOccupancy] = useState(savedUi.occupancy || false);
   const [openFilter, setOpenFilter] = useState(null);
@@ -133,7 +136,7 @@ function App() {
       setIsLoading(false);
       return;
     }
-    refreshData();
+    refreshData(session.user.id);
   }, [session?.user?.id]);
 
   useEffect(() => {
@@ -144,19 +147,19 @@ function App() {
     try {
       localStorage.setItem(
         UI_KEY,
-        JSON.stringify({ F: filters, scr: screen, oc: showOccupancy }),
+        JSON.stringify({ F: filters, oc: showOccupancy }),
       );
     } catch (error) {
       console.error("Não foi possível salvar as preferências.", error);
       showToast("Não foi possível salvar as preferências neste navegador.");
     }
-  }, [filters, screen, showOccupancy]);
+  }, [filters, showOccupancy]);
 
-  async function refreshData() {
+  async function refreshData(userId = session?.user?.id) {
     setIsLoading(true);
     setInitializationError("");
     try {
-      setData(await loadAppData());
+      setData(await loadAppData(userId));
       return true;
     } catch (error) {
       console.error("Não foi possível carregar os dados do Supabase.", error);
@@ -374,15 +377,27 @@ function App() {
     try {
       const email = authEmail.trim();
       if (authMode === "signup") {
+        setRoleCheckRequired(false);
         const { data: result, error } = await supabase.auth.signUp({
           email,
           password: authPassword,
+          options: {
+            data: {
+              tipo_usuario: selectedRole,
+              nome: authName.trim(),
+              curso: authCourse.trim(),
+              carga_horaria_semanal: authHours,
+            },
+          },
         });
         if (error) throw error;
         if (!result.session) {
-          setAuthMessage("Conta criada. Confirme seu e-mail e depois entre.");
+          setAuthMessage(selectedRole === "gestor"
+            ? "Solicitação de acesso gestor criada. Confirme seu e-mail; o acesso precisa ser aprovado."
+            : "Conta criada. Confirme seu e-mail e depois entre.");
         }
       } else {
+        setRoleCheckRequired(true);
         const { error } = await supabase.auth.signInWithPassword({
           email,
           password: authPassword,
@@ -399,6 +414,7 @@ function App() {
 
   async function signOut() {
     try {
+      setRoleCheckRequired(false);
       const { error } = await supabase.auth.signOut();
       if (error) throw error;
     } catch (error) {
@@ -427,7 +443,7 @@ function App() {
           <b>Não foi possível conectar ao Supabase.</b>
           <div className="sub" style={{ marginTop: 6 }}>{initializationError}</div>
           {session ? (
-            <button className="btn" onClick={refreshData} type="button">
+            <button className="btn" onClick={() => refreshData()} type="button">
               Tentar novamente
             </button>
           ) : (
@@ -451,12 +467,63 @@ function App() {
         <main className="wrap">
           <form className="card auth-card" onSubmit={authenticate}>
             <h1>{authMode === "signup" ? "Criar conta" : "Entrar no LEDS"}</h1>
-            <p className="sub">Acesse com sua conta Supabase para consultar e atualizar os dados.</p>
+            <p className="sub">
+              {authMode === "signup"
+                ? "Escolha o tipo de conta. O acesso será aplicado de forma segura pelo sistema."
+                : "Informe seu tipo de conta; as permissões cadastradas serão verificadas após o login."}
+            </p>
+            <label className="auth-field">
+              <span>Tipo de acesso</span>
+              <select value={selectedRole} onChange={(event) => setSelectedRole(event.target.value)}>
+                <option value="aluno">Aluno</option>
+                <option value="gestor">Gestor</option>
+              </select>
+            </label>
+            {authMode === "signup" && selectedRole === "aluno" && (
+              <>
+                <label className="auth-field">
+                  <span>Nome</span>
+                  <input
+                    autoComplete="name"
+                    maxLength="120"
+                    value={authName}
+                    onChange={(event) => setAuthName(event.target.value)}
+                    required
+                  />
+                </label>
+                <label className="auth-field">
+                  <span>Curso</span>
+                  <input
+                    maxLength="100"
+                    value={authCourse}
+                    onChange={(event) => setAuthCourse(event.target.value)}
+                    required
+                  />
+                </label>
+                <label className="auth-field">
+                  <span>Carga horária semanal</span>
+                  <input
+                    type="number"
+                    min="1"
+                    max="40"
+                    value={authHours}
+                    onChange={(event) => setAuthHours(Number(event.target.value))}
+                    required
+                  />
+                </label>
+              </>
+            )}
+            {authMode === "signup" && selectedRole === "gestor" && (
+              <p className="auth-note">
+                Contas de gestor começam pendentes e só terão acesso após aprovação de um gestor autorizado.
+              </p>
+            )}
             <label className="auth-field">
               <span>E-mail</span>
               <input
                 type="email"
                 autoComplete="email"
+                maxLength="320"
                 value={authEmail}
                 onChange={(event) => setAuthEmail(event.target.value)}
                 required
@@ -482,6 +549,7 @@ function App() {
               onClick={() => {
                 setAuthMode(authMode === "signup" ? "login" : "signup");
                 setAuthMessage("");
+                setRoleCheckRequired(false);
               }}
               type="button"
             >
@@ -501,10 +569,48 @@ function App() {
     );
   }
 
+  const isManager = data.profile.tipo_usuario === "gestor";
+  const actualRole = data.profile.tipo_usuario === "aluno" ? "aluno" : "gestor";
+  if (roleCheckRequired && actualRole !== selectedRole) {
+    return (
+      <main className="wrap">
+        <div className="card auth-card">
+          <h1>Tipo de acesso não corresponde</h1>
+          <p className="sub">
+            Esta conta está cadastrada como {actualRole === "gestor" ? "gestor" : "aluno"}. Saia e entre novamente escolhendo o tipo correto.
+          </p>
+          <button className="btn" onClick={signOut} type="button">Sair</button>
+        </div>
+      </main>
+    );
+  }
+
+  if (data.profile.tipo_usuario === "gestor_pendente") {
+    return (
+      <main className="wrap">
+        <div className="card auth-card">
+          <h1>Acesso de gestor pendente</h1>
+          <p className="sub">
+            Sua conta ainda não pode consultar os dados dos alunos. Um gestor autorizado precisa aprovar seu acesso.
+          </p>
+          <button className="btn" onClick={() => refreshData()} type="button">Verificar aprovação</button>
+          <button className="auth-switch" onClick={signOut} type="button">Sair</button>
+        </div>
+      </main>
+    );
+  }
+
   const levels = data.levels;
   const skills = data.skills;
   const availableSkills = skills.filter((skill) => !data.mine.some((item) => item.id === skill.id));
-  const currentOccupancy = data.occupancy.find((entry) => entry.aluno_id === data.me.id);
+  const currentOccupancy = data.me
+    ? data.occupancy.find((entry) => entry.aluno_id === data.me.id) || {
+      carga_horaria_semanal: data.me.carga_horaria_semanal,
+      horas_alocadas: 0,
+      horas_livres: data.me.carga_horaria_semanal,
+      taxa_ocupacao_pct: 0,
+    }
+    : null;
 
   function renderProfile() {
     return (
@@ -596,6 +702,23 @@ function App() {
           )}
         </div>
         <div className="a-cat">
+          <div className="card">
+            <b style={{ fontSize: 15 }}>Projeto(s) escolhido(s) pelo gestor</b>
+            {data.allocations.length ? data.allocations.map((allocation) => {
+              const project = data.projects.find((entry) => entry.id === allocation.projeto_id);
+              return (
+                <div className="sub" style={{ marginTop: 8 }} key={allocation.id}>
+                  <b>{project?.nome || "Projeto"}</b>
+                  {" · "}{allocation.horas_semanais} h/semana
+                  {" · início em "}{formatDate(allocation.data_inicio)}
+                </div>
+              );
+            }) : (
+              <div className="sub" style={{ marginTop: 8 }}>
+                Você ainda não foi alocado(a) a um projeto.
+              </div>
+            )}
+          </div>
           <div className="card">
             <div className="between">
               <b style={{ fontSize: 15 }}>Catálogo de habilidades</b>
@@ -963,37 +1086,14 @@ function App() {
     <>
       <nav className="nav" aria-label="Navegação principal">
         <span className="brand">LEDS</span>
-        <button
-          className={screen === "p" ? "on" : ""}
-          aria-current={screen === "p" ? "page" : undefined}
-          onClick={() => {
-            setScreen("p");
-            setOpenFilter(null);
-            setConfirmId(null);
-            window.scrollTo(0, 0);
-          }}
-          type="button"
-        >
-          Perfil do talento
-        </button>
-        <button
-          className={screen === "b" ? "on" : ""}
-          aria-current={screen === "b" ? "page" : undefined}
-          onClick={() => {
-            setScreen("b");
-            setOpenFilter(null);
-            setConfirmId(null);
-            window.scrollTo(0, 0);
-          }}
-          type="button"
-        >
-          Busca do gestor
+        <button className="on" aria-current="page" type="button">
+          {isManager ? "Busca do gestor" : "Meu perfil"}
         </button>
         <span className="usr">{session.user.email}</span>
         <button className="nav-logout" onClick={signOut} type="button">Sair</button>
       </nav>
       <main className="wrap">
-        {screen === "p" ? renderProfile() : renderSearch()}
+        {isManager ? renderSearch() : renderProfile()}
         <details className="sql" style={{ marginTop: 16 }}>
           <summary>Operações enviadas ao Supabase ({sqlLog.length})</summary>
           <pre>{sqlLog.length ? sqlLog.join("\n") : "-- nenhuma alteração ainda"}</pre>

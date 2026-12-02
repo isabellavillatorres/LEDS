@@ -30,40 +30,7 @@ function unwrap(result, tableName) {
   return result.data || [];
 }
 
-export async function loadAppData() {
-  const client = getClient();
-  const results = await Promise.all([
-    client.from("aluno").select("*").order("id"),
-    client.from("nivel_proficiencia").select("*").order("nivel"),
-    client.from("habilidade").select("*").order("id"),
-    client.from("aluno_habilidade").select("*").order("aluno_id"),
-    client.from("projeto_requisito").select("*").eq("projeto_id", 1).order("id"),
-    client.from("alocacao").select("*").eq("projeto_id", 1).eq("ativa", true),
-    client.from("vw_ocupacao_aluno").select("*").order("aluno_id"),
-  ]);
-  const [
-    students,
-    levels,
-    skills,
-    studentSkills,
-    rawRequirements,
-    allocations,
-    rawOccupancy,
-  ] = results.map((result, index) => unwrap(result, [
-    "alunos",
-    "níveis de proficiência",
-    "habilidades",
-    "habilidades dos alunos",
-    "requisitos do projeto",
-    "alocações",
-    "ocupação da equipe",
-  ][index]));
-
-  const me = students.find((student) => student.id === 1);
-  if (!me) {
-    throw new Error("O aluno de demonstração não foi encontrado. Execute esquema.sql no Supabase.");
-  }
-
+function buildData(profile, students, levels, skills, studentSkills, rawAllocations, rawOccupancy, projects, rawRequirements = []) {
   const skillById = new Map(skills.map((skill) => [skill.id, skill]));
   const levelById = new Map(levels.map((level) => [level.nivel, level]));
   const skillsByStudent = new Map();
@@ -118,15 +85,126 @@ export async function loadAppData() {
     hn: skillById.get(requirement.habilidade_id)?.nome || "",
     nn: levelById.get(requirement.nivel_minimo)?.nome || "",
   }));
+  const me = students.find((student) => student.id === profile.aluno_id) || null;
 
   return {
+    profile,
     me,
-    mine: skillsByStudent.get(me.id) || [],
+    mine: me ? skillsByStudent.get(me.id) || [] : [],
     occupancy,
-    allocations,
+    allocations: rawAllocations,
     requirements,
     candidates,
     levels,
     skills,
+    projects,
   };
+}
+
+export async function loadAppData(userId) {
+  const client = getClient();
+  const { data: profile, error: profileError } = await client
+    .from("perfil_usuario")
+    .select("*")
+    .eq("user_id", userId)
+    .single();
+
+  if (profileError) {
+    throw new Error(
+      `Falha ao carregar seu perfil de acesso: ${profileError.message}. Execute a versão atualizada de esquema.sql no Supabase.`,
+    );
+  }
+
+  if (profile.tipo_usuario === "gestor_pendente") {
+    return {
+      profile,
+      me: null,
+      mine: [],
+      occupancy: [],
+      allocations: [],
+      requirements: [],
+      candidates: [],
+      levels: [],
+      skills: [],
+      projects: [],
+    };
+  }
+
+  if (profile.tipo_usuario === "aluno" && !profile.aluno_id) {
+    throw new Error("Seu perfil ainda não está vinculado a um cadastro de aluno. Peça ajuda a um gestor.");
+  }
+
+  const isManager = profile.tipo_usuario === "gestor";
+  const studentQuery = client.from("aluno").select("*").order("id");
+  const skillsQuery = client.from("aluno_habilidade").select("*").order("aluno_id");
+  const allocationQuery = client.from("alocacao").select("*").eq("ativa", true);
+  const occupancyQuery = client.from("vw_ocupacao_aluno").select("*").order("aluno_id");
+
+  if (!isManager) {
+    studentQuery.eq("id", profile.aluno_id);
+    skillsQuery.eq("aluno_id", profile.aluno_id);
+    allocationQuery.eq("aluno_id", profile.aluno_id);
+    occupancyQuery.eq("aluno_id", profile.aluno_id);
+  } else {
+    allocationQuery.eq("projeto_id", 1);
+  }
+
+  const results = await Promise.all([
+    studentQuery,
+    client.from("nivel_proficiencia").select("*").order("nivel"),
+    client.from("habilidade").select("*").order("id"),
+    skillsQuery,
+    allocationQuery,
+    occupancyQuery,
+    isManager
+      ? client.from("projeto_requisito").select("*").eq("projeto_id", 1).order("id")
+      : Promise.resolve({ data: [], error: null }),
+    isManager
+      ? client.from("projeto").select("*").order("id")
+      : Promise.resolve({ data: [], error: null }),
+  ]);
+  const [
+    students,
+    levels,
+    skills,
+    studentSkills,
+    allocations,
+    occupancy,
+    requirements,
+    projects,
+  ] = results.map((result, index) => unwrap(result, [
+    "alunos",
+    "níveis de proficiência",
+    "habilidades",
+    "habilidades dos alunos",
+    "alocações",
+    "ocupação da equipe",
+    "requisitos do projeto",
+    "projetos",
+  ][index]));
+
+  if (!isManager && !students.length) {
+    throw new Error("Seu cadastro de aluno não foi encontrado. Peça ajuda a um gestor.");
+  }
+
+  let visibleProjects = projects;
+  if (!isManager) {
+    const projectIds = [...new Set(allocations.map((allocation) => allocation.projeto_id))];
+    if (projectIds.length) {
+      const result = await client.from("projeto").select("*").in("id", projectIds).order("id");
+      visibleProjects = unwrap(result, "projetos alocados");
+    }
+  }
+
+  return buildData(
+    profile,
+    students,
+    levels,
+    skills,
+    studentSkills,
+    allocations,
+    occupancy,
+    visibleProjects,
+    requirements,
+  );
 }

@@ -26,7 +26,25 @@ npm run dev
 
 No Supabase, copie a Project URL e a chave publicável (anon/publishable) para `.env`. Nunca use a chave `service_role` no frontend. Arquivos `.env` locais são ignorados pelo Git; envie apenas o `.env.example`.
 
-Antes do primeiro uso, abra o SQL Editor do Supabase e execute `esquema.sql`. Ele cria as tabelas PostgreSQL, os dados demonstrativos e políticas RLS que exigem login.
+Antes do primeiro uso, abra o SQL Editor do Supabase e execute `esquema.sql`. O arquivo pode ser executado novamente para aplicar as permissões por perfil sem apagar os dados existentes.
+
+## Perfis e permissões
+
+- No cadastro, escolha aluno ou gestor. O aluno informa nome, curso e carga horária; o sistema cria e vincula seu próprio perfil.
+- O aluno consulta e atualiza apenas seus dados e vê os projetos em que foi alocado pelo gestor.
+- O gestor consulta todos os alunos e pode fazer alocações.
+- Uma conta que solicita acesso de gestor fica pendente e não pode consultar dados até ser aprovada. Para ativar a primeira conta de gestor (ou converter uma conta existente que você controla), execute no SQL Editor do Supabase, substituindo pelo e-mail da pessoa autorizada:
+
+```sql
+UPDATE public.perfil_usuario AS pu
+SET tipo_usuario = 'gestor'
+FROM auth.users AS u
+WHERE u.id = pu.user_id
+  AND LOWER(u.email) = LOWER('gestor@exemplo.com')
+  AND pu.tipo_usuario IN ('aluno', 'gestor_pendente');
+```
+
+Depois da aprovação, saia e entre novamente na aplicação. As políticas RLS do banco também aplicam essas restrições; ocultar telas no React não é a única proteção.
 
 Em Supabase → Authentication → URL Configuration, configure a URL principal do site e inclua o domínio da Vercel e `http://localhost:5173` nas URLs de redirecionamento.
 
@@ -47,6 +65,4 @@ Importe este repositório na Vercel usando o framework Vite. As configurações 
 - Output directory: `dist`
 - Root directory: `./`
 
-## Limitações
-
-O app usa um conjunto compartilhado de dados demonstrativos. Todas as contas autenticadas podem consultar e editar esse conjunto; não use dados pessoais reais até implementar permissões por usuário/gerente. O perfil inicial e o Projeto X são dados de exemplo.
+Os registros demonstrativos sem vínculo com uma conta continuam disponíveis para os gestores. Contas já existentes são vinculadas por e-mail quando possível; as demais recebem um cadastro de aluno próprio ao executar o esquema atualizado.
